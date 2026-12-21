@@ -123,7 +123,7 @@ class WifiNetworksUI(tk.Tk):
             deauth_line = "Disconnecting devices is ready on this machine."
         else:
             deauth_line = "Disconnecting devices isn't available here. " + self.caps.deauth_note
-        ttk.Label(self, text="Double-click a network to see its devices.   " + deauth_line,
+        ttk.Label(self, text=deauth_line,
                   style="Muted.TLabel", wraplength=1060, justify="left").pack(
                       fill="x", padx=18, pady=(0, 14))
 

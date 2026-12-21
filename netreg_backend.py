@@ -160,6 +160,59 @@ def resolve_hostname(ip: str) -> str:
         return ""
 
 
+# --- default gateway (the router) ----------------------------------------- #
+# Which device on the network is the gateway lets the detail view say so
+# plainly instead of showing a device that has nothing to inspect.
+
+def _parse_gateway_macos(route_text: str) -> str:
+    """Gateway IP from `route -n get default` output. Pure, so it's testable."""
+    m = re.search(r"gateway:\s*(\d+\.\d+\.\d+\.\d+)", route_text or "")
+    return m.group(1) if m else ""
+
+
+def _parse_gateway_linux(ip_route_text: str) -> str:
+    """Gateway IP from `ip route` output. Pure."""
+    m = re.search(r"default\s+via\s+(\d+\.\d+\.\d+\.\d+)", ip_route_text or "")
+    return m.group(1) if m else ""
+
+
+def _parse_gateway_windows(route_text: str) -> str:
+    """Gateway IP from `route print` output (the 0.0.0.0 default route). Pure."""
+    for line in (route_text or "").splitlines():
+        m = re.match(r"\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)", line)
+        if m and m.group(1) != "0.0.0.0":
+            return m.group(1)
+    return ""
+
+
+def default_gateway() -> str:
+    """Best-effort IP of the network's default gateway (the router), or "" when
+    it can't be determined. Never raises."""
+    osname = current_os()
+    try:
+        if osname == "macos":
+            r = subprocess.run(["route", "-n", "get", "default"],
+                               capture_output=True, text=True, timeout=5)
+            return _parse_gateway_macos(r.stdout)
+        if osname == "windows":
+            r = subprocess.run(["route", "print", "0.0.0.0"],
+                               capture_output=True, text=True, timeout=5)
+            return _parse_gateway_windows(r.stdout)
+        r = subprocess.run(["ip", "route"], capture_output=True, text=True, timeout=5)
+        return _parse_gateway_linux(r.stdout)
+    except Exception:
+        return ""
+
+
+def is_hotspot_gateway(ip: str) -> bool:
+    """True when `ip` looks like a phone's personal-hotspot gateway. These are
+    tiny, locked-down subnets: iPhone hands out 172.20.10.0/28 (gateway
+    172.20.10.1), Android typically 192.168.43.0/24 (gateway 192.168.43.1).
+    Pure heuristic; used only to tailor the gateway note."""
+    ip = (ip or "").strip()
+    return ip in ("172.20.10.1", "192.168.43.1")
+
+
 # --- MAC -> manufacturer, from the bundled IEEE OUI registry --------------- #
 _OUI_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "data", "oui_vendors.tsv.gz")
