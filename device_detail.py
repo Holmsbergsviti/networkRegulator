@@ -33,7 +33,8 @@ import netreg_probe as probe
 import netreg_devicedb
 import netreg_fingerprint as fingerprint
 from netreg_backend import (scan_ports, service_name, ping_host,
-                            resolve_hostname, vendor_for_mac)
+                            resolve_hostname, vendor_for_mac,
+                            default_gateway, is_hotspot_gateway)
 
 try:
     import netreg_integrations as integrations
@@ -169,23 +170,28 @@ def open_url(url):
         subprocess.Popen(["xdg-open", url])
 
 
-def open_detail(master, ip="", mac="", hostname=""):
+def open_detail(master, ip="", mac="", hostname="", is_gateway=None):
     """Open the detail view in the current process as a child window. Returns
     the window. This is the fast path -- no new interpreter/Tk start-up, so the
-    window appears immediately."""
-    win = DeviceDetailUI(master, ip, mac, hostname)
+    window appears immediately.
+
+    `is_gateway` can be passed when the caller already knows this device is the
+    network's gateway; left as None, the window works it out itself."""
+    win = DeviceDetailUI(master, ip, mac, hostname, is_gateway)
     ui.raise_window(win, master)
     return win
 
 
 class DeviceDetailUI(tk.Toplevel):
-    def __init__(self, master, ip="", mac="", hostname=""):
+    def __init__(self, master, ip="", mac="", hostname="", is_gateway=None):
         super().__init__(master)
         self.ip = ip or ""
         self.mac = mac or ""
         self.hostname = hostname or ""
         self.scanning = False
         self._web_info = None
+        # None = not yet known; True/False once a caller told us or we checked.
+        self._is_gateway = is_gateway
         # Background scans/probes keep running after the window is closed; this
         # flag lets their results be dropped instead of crashing on gone widgets.
         self._alive = True
@@ -198,8 +204,17 @@ class DeviceDetailUI(tk.Toplevel):
         ui.header(self, self.ip or "Device",
                   self.hostname or "Inspect this device on your network")
 
+        # --- gateway callout (hidden unless this device is the router) -----
+        # Clicking the gateway otherwise shows mostly empty panels; this says
+        # plainly what the device is and why there's nothing here to act on.
+        self.gateway_lbl = tk.Label(
+            self, text="", bg=ui.ACCENT, fg="white", justify="left",
+            anchor="w", wraplength=540, padx=12, pady=8)
+        # packed by _show_gateway_callout so it takes no space when not shown
+
         # --- info card -----------------------------------------------------
         info = ttk.LabelFrame(self, text="Device", padding=(4, 6))
+        self._info_frame = info
         info.pack(fill="x", padx=16, pady=(14, 10))
         self.vars = {}
         self._value_lbls = {}
@@ -290,6 +305,11 @@ class DeviceDetailUI(tk.Toplevel):
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
+        # Show the gateway callout straight away if the caller already knows;
+        # otherwise work it out in the background.
+        if self._is_gateway:
+            self._show_gateway_callout()
+
         if not self.ip:
             self.status.set("No IP for this device — nothing to scan.", "warn")
             self.scan_btn.config(state="disabled")
@@ -301,6 +321,8 @@ class DeviceDetailUI(tk.Toplevel):
             # leaving "Web interface: checking…" stuck for seconds.)
             threading.Thread(target=self._prime, daemon=True).start()
             threading.Thread(target=self._probe_web, daemon=True).start()
+            if self._is_gateway is None:
+                threading.Thread(target=self._detect_gateway, daemon=True).start()
             self._post(self.start_scan, delay=300)
 
     def _prime(self):
@@ -311,6 +333,44 @@ class DeviceDetailUI(tk.Toplevel):
         ok, latency = ping_host(self.ip)
         self._post(self.vars["Reachable"].set,
                    (f"yes ({latency})" if ok else "no reply to ping"))
+
+    def _detect_gateway(self):
+        """Background: is this device the network's gateway (router)? Best-
+        effort — if we can't tell, we just leave it as a normal device."""
+        try:
+            gw = default_gateway()
+        except Exception:
+            gw = ""
+        is_gw = bool(gw) and gw == self.ip
+        self._post(self._apply_gateway, is_gw)
+
+    def _apply_gateway(self, is_gw):
+        """Record whether this is the gateway and, if so, show the callout and
+        sharpen the device-type guess."""
+        self._is_gateway = is_gw
+        if is_gw:
+            self._show_gateway_callout()
+            self._refresh_type()  # is_gateway now feeds the classifier
+
+    def _show_gateway_callout(self):
+        """Explain, up top, that this device is the gateway so an empty ports
+        table reads as expected rather than broken."""
+        if is_hotspot_gateway(self.ip):
+            text = ("🛈  This is your phone's personal hotspot (the gateway at "
+                    f"{self.ip}). The hotspot itself reaches the internet over "
+                    "cellular, so there's nothing here to inspect or act on — "
+                    "but other devices sharing the hotspot can be.")
+        else:
+            text = ("🛈  This is your network's gateway — the router at "
+                    f"{self.ip} that connects your network to the internet. "
+                    "Your traffic flows through it, so there's nothing here to "
+                    "route, cut off or intercept. Any open port below is the "
+                    "router's own admin page.")
+        self.gateway_lbl.config(text=text)
+        if not self.gateway_lbl.winfo_ismapped():
+            # Sit just under the header, above the Device card.
+            self.gateway_lbl.pack(fill="x", padx=16, pady=(12, 0),
+                                  before=self._info_frame)
 
     def _refresh_type(self):
         """Guess what KIND of device this is from the cheap signals we already
@@ -323,7 +383,7 @@ class DeviceDetailUI(tk.Toplevel):
             host = shown
         try:
             r = fingerprint.classify(vendor=vendor, ports=self._open_ports,
-                                     hostname=host)
+                                     hostname=host, is_gateway=bool(self._is_gateway))
         except Exception:
             return
         if r.kind and r.kind != "Unknown":
@@ -416,6 +476,10 @@ class DeviceDetailUI(tk.Toplevel):
             if found["n"]:
                 msg, state = (f"Scan complete ({scanner}) — {found['n']} open port(s). "
                               "Double-click a port to open it.", "ok")
+            elif self._is_gateway:
+                msg, state = ("Scan complete — no common ports open. This gateway "
+                              "doesn't expose a web admin page on the usual ports; "
+                              "there's nothing here to connect to.", "idle")
             else:
                 msg, state = ("Scan complete — no common ports open. That's normal for "
                               "phones, laptops and most IoT devices, which don't run "
