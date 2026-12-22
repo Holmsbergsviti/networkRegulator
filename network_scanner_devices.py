@@ -145,6 +145,10 @@ class DevicesUI(tk.Toplevel):
             self.tree.heading(col, text=col)
             if col == "Label":
                 self.tree.column(col, width=150, anchor="w", minwidth=90)
+            elif col == "IPv6":
+                # IPv6 addresses are long; give them room (and let them be blank
+                # for IPv4-only devices).
+                self.tree.column(col, width=230, anchor="w", minwidth=120)
             elif col in ("IP", "Hostname", "Vendor"):
                 self.tree.column(col, width=200, anchor="w", minwidth=120)
             elif col in ("MAC", "Station MAC"):

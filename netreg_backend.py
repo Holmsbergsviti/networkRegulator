@@ -34,6 +34,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 from netreg_seen import SeenTracker
 
+try:
+    import netreg_ipv6
+except Exception:  # pragma: no cover - IPv6 discovery is optional
+    netreg_ipv6 = None
+
 # A MAC/BSSID is six hex pairs separated by ':' or '-'. Validate before
 # any value reaches a command line, so a stray token can't be read as a
 # flag (argument injection) by aireplay-ng et al.
@@ -158,6 +163,16 @@ def resolve_hostname(ip: str) -> str:
         return socket.gethostbyaddr(ip)[0]
     except Exception:
         return ""
+
+
+def _dev_sort_key(row):
+    """Sort device rows by IPv4 address, keeping rows with no IPv4 (IPv6-only
+    devices) after the numbered ones. Never raises on a blank/odd IP."""
+    ip = row.get("IP") or ""
+    try:
+        return (0,) + tuple(int(x) for x in ip.split("."))
+    except (ValueError, TypeError):
+        return (1,)
 
 
 # --- default gateway (the router) ----------------------------------------- #
@@ -629,7 +644,7 @@ class MacBackend(Backend):
 
     # ---- device listing (LAN scan of the connected network) --------------- #
     def device_columns(self) -> tuple[str, ...]:
-        return ("IP", "MAC", "Vendor", "Hostname")
+        return ("IP", "IPv6", "MAC", "Vendor", "Hostname")
 
     def start_devices(self, target: dict):
         self._dev_target = target or {}
@@ -649,8 +664,7 @@ class MacBackend(Backend):
             # Merge across sweeps so a device that didn't answer this round (a
             # phone with its radio asleep) stays listed instead of flickering.
             rows = self._dev_seen.update(rows)
-            rows.sort(key=lambda r: tuple(int(x) for x in r["IP"].split("."))
-                      if r.get("IP") else (0,))
+            rows.sort(key=_dev_sort_key)
             if rows:
                 note = (f"{len(rows)} device(s) on the network "
                         f"(kept for ~30s so nothing flickers).")
@@ -708,8 +722,7 @@ class MacBackend(Backend):
         publish the sorted result for the UI. Used both for the live partial
         updates during a sweep and for the final enriched result."""
         merged = self._dev_seen.update(rows)
-        merged.sort(key=lambda r: tuple(int(x) for x in r["IP"].split("."))
-                    if r.get("IP") else (0,))
+        merged.sort(key=_dev_sort_key)
         with self._lock:
             self._devices = merged
             if note is not None:
@@ -832,8 +845,27 @@ class MacBackend(Backend):
             for r in rows:
                 r.setdefault("Vendor", "")
 
-        rows.sort(key=lambda r: tuple(int(x) for x in r["IP"].split(".")))
+        # IPv6 neighbours: fill in the IPv6 address for devices we already found
+        # over IPv4, and surface devices that answered ONLY over IPv6 (e.g. a
+        # phone that ignores the IPv4 ping sweep). Best-effort and read-only.
+        ipv6_only = 0
+        if netreg_ipv6 is not None:
+            try:
+                neigh = netreg_ipv6.neighbours()
+                extra, _dual = netreg_ipv6.merge_into(rows, neigh)
+                rows.extend(extra)
+                ipv6_only = len(extra)
+            except Exception:
+                for r in rows:
+                    r.setdefault("IPv6", "")
+        else:
+            for r in rows:
+                r.setdefault("IPv6", "")
+
+        rows.sort(key=_dev_sort_key)
         note = f"{len(rows)} device(s) on {net.with_prefixlen} (via {iface})."
+        if ipv6_only:
+            note += f"  (+{ipv6_only} seen only over IPv6)"
         return rows, note
 
     def snapshot_devices(self) -> tuple[list[dict], str]:
@@ -1429,8 +1461,7 @@ class WindowsBackend(Backend):
         while self._dev_scanning:
             rows, note = self._lan_scan()
             rows = self._dev_seen.update(rows)
-            rows.sort(key=lambda r: tuple(int(x) for x in r["IP"].split("."))
-                      if r.get("IP") else (0,))
+            rows.sort(key=_dev_sort_key)
             if rows:
                 note = (f"{len(rows)} device(s) on the network "
                         f"(kept for ~30s so nothing flickers).")
@@ -1444,8 +1475,7 @@ class WindowsBackend(Backend):
 
     def _publish_devices(self, rows, note=None):
         merged = self._dev_seen.update(rows)
-        merged.sort(key=lambda r: tuple(int(x) for x in r["IP"].split("."))
-                    if r.get("IP") else (0,))
+        merged.sort(key=_dev_sort_key)
         with self._lock:
             self._devices = merged
             if note is not None:
@@ -1555,7 +1585,7 @@ class WindowsBackend(Backend):
             for r in rows:
                 r.setdefault("Vendor", "")
 
-        rows.sort(key=lambda r: tuple(int(x) for x in r["IP"].split(".")))
+        rows.sort(key=_dev_sort_key)
         note = f"{len(rows)} device(s) on {net.with_prefixlen}."
         return rows, note
 
