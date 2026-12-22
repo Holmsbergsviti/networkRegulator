@@ -101,6 +101,42 @@ def default_filename(now=None) -> str:
     return f"netreg-snapshot-{ts}.md"
 
 
+def network_summary_line(local_ip="", gateway="", n_devices=0, n_new=0) -> str:
+    """A one-line summary of the network for the devices window header:
+    this computer's IP, the gateway, and the device counts. Pure."""
+    bits = []
+    if local_ip:
+        bits.append(f"This computer: {local_ip}")
+    if gateway:
+        bits.append(f"Gateway: {gateway}")
+    dev = f"{n_devices} device" + ("" if n_devices == 1 else "s")
+    if n_new:
+        dev += f" ({n_new} new)"
+    bits.append(dev)
+    return "   ·   ".join(bits)
+
+
+def default_csv_filename(now=None) -> str:
+    ts = (now or datetime.datetime.now()).strftime("%Y%m%d-%H%M%S")
+    return f"lanlens-devices-{ts}.csv"
+
+
+def build_csv(columns, devices) -> str:
+    """Render the device list as CSV text (one header row + one row per
+    device), ordered by IP like the snapshot. Pure and quoting-safe, so a
+    value with a comma can't corrupt the file. `columns` is the list of column
+    names; `devices` is a list of row dicts keyed by those names."""
+    import csv
+    import io
+    cols = list(columns)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(cols)
+    for d in _sorted_devices(devices):
+        writer.writerow([str(d.get(c, "")) for c in cols])
+    return buf.getvalue()
+
+
 def save_report(text: str, path: str) -> str:
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)

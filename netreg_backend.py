@@ -204,6 +204,25 @@ def default_gateway() -> str:
         return ""
 
 
+def local_ip() -> str:
+    """This computer's IPv4 address on the network it's connected to, or "" if
+    it can't be determined. Opens a UDP socket to a TEST-NET address and reads
+    the source address the OS would use — no packet is actually sent. Read-only."""
+    s = None
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 9))  # RFC 5737 TEST-NET-1: never routed
+        return s.getsockname()[0]
+    except Exception:
+        return ""
+    finally:
+        try:
+            if s is not None:
+                s.close()
+        except Exception:
+            pass
+
+
 def is_hotspot_gateway(ip: str) -> bool:
     """True when `ip` looks like a phone's personal-hotspot gateway. These are
     tiny, locked-down subnets: iPhone hands out 172.20.10.0/28 (gateway

@@ -33,3 +33,58 @@ def record(action: str, target: str) -> None:
             os.close(fd)
     except Exception:
         pass
+
+
+def log_path() -> str:
+    """Public path of the consent/activity log (for the viewer window)."""
+    return _log_path()
+
+
+_ACTION_LABELS = {
+    "route": "Routed traffic via this Mac",
+    "cut-off": "Cut off from the internet",
+    "print-capture": "Inspected print traffic",
+    "https-inspect": "Inspected HTTPS content",
+}
+
+
+def parse_log(text: str) -> list[dict]:
+    """Parse the tab-separated log into entries, newest first. Pure, so it's
+    unit-testable. Each entry: {ts, action, label, target, authorized}.
+    Unparseable lines are skipped rather than raising."""
+    entries = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        ts, action = parts[0], parts[1]
+        target = ""
+        authorized = False
+        for p in parts[2:]:
+            if p.startswith("target="):
+                target = p[len("target="):]
+            elif p.startswith("authorized="):
+                authorized = p[len("authorized="):].strip().lower() in ("yes", "true", "1")
+        entries.append({
+            "ts": ts,
+            "action": action,
+            "label": _ACTION_LABELS.get(action, action),
+            "target": target,
+            "authorized": authorized,
+        })
+    entries.reverse()  # newest first
+    return entries
+
+
+def read_entries() -> list[dict]:
+    """Read and parse the activity log. Best-effort: [] if it can't be read."""
+    try:
+        with open(_log_path(), "r", encoding="utf-8", errors="replace") as f:
+            return parse_log(f.read())
+    except FileNotFoundError:
+        return []
+    except Exception:
+        return []

@@ -71,6 +71,10 @@ class WifiNetworksUI(tk.Tk):
                                     style="Danger.TButton",
                                     command=self.panic_restore)
         self.panic_btn.pack(side="left", padx=(8, 0))
+        # Transparency: show the local log of actions the user authorized.
+        self.activity_btn = ttk.Button(btns, text="Activity log",
+                                       command=self.open_activity_log)
+        self.activity_btn.pack(side="left", padx=(8, 0))
 
         # --- status line ---------------------------------------------------
         self.status = ui.StatusBar(self)
@@ -348,6 +352,17 @@ class WifiNetworksUI(tk.Tk):
 
         if ui.open_child_window(_open, "the devices window", parent=self) is None:
             self.set_status("Couldn't open the devices window — see the error.", "error")
+
+    def open_activity_log(self):
+        """Open the activity / consent log viewer (read-only)."""
+        self.set_status("Opening activity log…", "work")
+
+        def _open():
+            import activity_window
+            return activity_window.open_activity(self)
+
+        if ui.open_child_window(_open, "the activity log", parent=self) is None:
+            self.set_status("Couldn't open the activity log — see the error.", "error")
 
     def run_rogue_check(self):
         """Flag evil-twin / rogue-AP patterns in the networks currently
