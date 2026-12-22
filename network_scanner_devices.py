@@ -23,7 +23,7 @@ import netreg_devicedb
 import netreg_netsel
 import netreg_report
 import netreg_snapdiff
-from netreg_backend import get_backend
+from netreg_backend import get_backend, default_gateway, local_ip
 
 REFRESH_MS = 1000
 
@@ -89,9 +89,11 @@ class DevicesUI(tk.Toplevel):
         self.stop_btn = ttk.Button(btns, text="Stop", command=self.stop_scan, state="disabled")
         self.stop_btn.pack(side="left", padx=(8, 0))
 
-        # --- action row (operations on the selected device) ----------------
+        # --- action rows ---------------------------------------------------
+        # Two rows so the buttons never run off the window edge: the top row is
+        # "what to do with a device", the second is "record / export".
         actions = ttk.Frame(self)
-        actions.pack(fill="x", padx=18, pady=(14, 6))
+        actions.pack(fill="x", padx=18, pady=(14, 2))
         self.open_btn = ttk.Button(actions, text="Open device", style="Accent.TButton",
                                    command=self.open_selected_device)
         self.open_btn.pack(side="left")
@@ -101,18 +103,24 @@ class DevicesUI(tk.Toplevel):
         self.cut_btn = ttk.Button(actions, text="Cut off internet",
                                   style="Danger.TButton", command=self.cut_selected)
         self.cut_btn.pack(side="left", padx=(8, 0))
-        self.label_btn = ttk.Button(actions, text="Label device…",
-                                    command=self.label_selected)
-        self.label_btn.pack(side="left", padx=(8, 0))
-        self.snapshot_btn = ttk.Button(actions, text="Save snapshot",
-                                       command=self.save_snapshot)
-        self.snapshot_btn.pack(side="left", padx=(8, 0))
-        self.compare_btn = ttk.Button(actions, text="Compare snapshot…",
-                                      command=self.compare_snapshot)
-        self.compare_btn.pack(side="left", padx=(8, 0))
         self.disc_btn = ttk.Button(actions, text="Disconnect Selected", style="Danger.TButton",
                                    command=self.disconnect_selected)
         self.disc_btn.pack(side="left", padx=(8, 0))
+
+        records = ttk.Frame(self)
+        records.pack(fill="x", padx=18, pady=(0, 6))
+        self.label_btn = ttk.Button(records, text="Label device…",
+                                    command=self.label_selected)
+        self.label_btn.pack(side="left")
+        self.snapshot_btn = ttk.Button(records, text="Save snapshot",
+                                       command=self.save_snapshot)
+        self.snapshot_btn.pack(side="left", padx=(8, 0))
+        self.csv_btn = ttk.Button(records, text="Export CSV",
+                                  command=self.export_csv)
+        self.csv_btn.pack(side="left", padx=(8, 0))
+        self.compare_btn = ttk.Button(records, text="Compare snapshot…",
+                                      command=self.compare_snapshot)
+        self.compare_btn.pack(side="left", padx=(8, 0))
 
         try:
             import netreg_mitm
@@ -129,8 +137,17 @@ class DevicesUI(tk.Toplevel):
 
         # --- status line ---------------------------------------------------
         self.status = ui.StatusBar(self)
-        self.status.pack(fill="x", padx=18, pady=(2, 8))
+        self.status.pack(fill="x", padx=18, pady=(2, 4))
         self.status.set(self.caps.device_note or "Ready.", "idle")
+
+        # --- network summary (this computer / gateway / device counts) -----
+        self._local_ip = ""
+        self._gateway_ip = ""
+        self.summary_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.summary_var, style="Muted.TLabel").pack(
+            fill="x", padx=18, pady=(0, 6))
+        # Fill the IP/gateway in the background so the window opens instantly.
+        threading.Thread(target=self._load_summary_facts, daemon=True).start()
 
         # --- table ---------------------------------------------------------
         body = ttk.Frame(self)
@@ -274,6 +291,62 @@ class DevicesUI(tk.Toplevel):
             self.set_status(f"⚠ {len(joined)} new device(s) joined: {names}", "warn")
         if not self.tree.get_children():
             self._show_empty("No devices yet — still sweeping the network…")
+        self._refresh_summary()
+
+    def _load_summary_facts(self):
+        """Background: find this computer's IP and the gateway for the summary
+        line. Read-only; best-effort."""
+        ip = local_ip()
+        gw = default_gateway()
+
+        def apply():
+            self._local_ip = ip
+            self._gateway_ip = gw
+            self._refresh_summary()
+        try:
+            self.after(0, apply)
+        except Exception:
+            pass
+
+    def _device_count(self):
+        """How many real device rows are shown (excluding the empty-state row)."""
+        return sum(1 for iid in self.tree.get_children() if iid != self._empty_iid)
+
+    def _refresh_summary(self):
+        try:
+            self.summary_var.set(netreg_report.network_summary_line(
+                local_ip=self._local_ip, gateway=self._gateway_ip,
+                n_devices=self._device_count(), n_new=len(self._new_macs)))
+        except Exception:
+            pass
+
+    def export_csv(self):
+        """Write the current device list to a CSV file for spreadsheets."""
+        devices = self._current_devices()
+        if not devices:
+            messagebox.showinfo("Nothing to export",
+                                "No devices in the list yet — run a scan first.")
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self, title="Export device list to CSV",
+            defaultextension=".csv",
+            initialfile=netreg_report.default_csv_filename(),
+            filetypes=[("CSV", "*.csv"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(netreg_report.build_csv(self.display_columns, devices))
+            self.set_status(f"Exported {len(devices)} device(s) to {path}", "ok")
+            if messagebox.askyesno(
+                    "CSV exported",
+                    f"Exported {len(devices)} device(s) to:\n\n{path}\n\n"
+                    "Reveal it in your file browser?"):
+                self._reveal(path)
+        except Exception as e:
+            self.set_status(f"Couldn't export CSV: {e}", "error")
+            messagebox.showerror("Couldn't export CSV",
+                                 f"Writing the CSV failed:\n\n{e}")
 
     def _restripe(self):
         """Zebra-stripe rows and keep newly-joined devices highlighted. The
